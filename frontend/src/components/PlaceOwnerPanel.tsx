@@ -6,6 +6,7 @@ import { Pencil, CheckCircle2 } from 'lucide-react';
 import { useAuthUser } from '@/lib/useAuthUser';
 import { buildApiUrl } from '@/lib/api';
 import { AMENITY_TAGS, PLACE_CATEGORIES } from '@/lib/constants';
+import { NEPAL_DISTRICTS, NEPAL_PROVINCES } from '@/lib/nepalRegions';
 import CreatePostForm from './CreatePostForm';
 
 export interface EditablePlaceFields {
@@ -14,6 +15,8 @@ export interface EditablePlaceFields {
   name: string;
   category: string;
   price_tier: string;
+  province?: string | null;
+  district?: string | null;
   city: string;
   neighborhood?: string | null;
   address?: string | null;
@@ -33,6 +36,8 @@ export default function PlaceOwnerPanel({ place }: { place: EditablePlaceFields 
   const [name, setName] = useState(place.name);
   const [category, setCategory] = useState(place.category);
   const [priceTier, setPriceTier] = useState(place.price_tier || 'mid');
+  const [province, setProvince] = useState(place.province || '');
+  const [district, setDistrict] = useState(place.district || '');
   const [city, setCity] = useState(place.city);
   const [neighborhood, setNeighborhood] = useState(place.neighborhood || '');
   const [address, setAddress] = useState(place.address || '');
@@ -66,6 +71,8 @@ export default function PlaceOwnerPanel({ place }: { place: EditablePlaceFields 
         name,
         category,
         price_tier: priceTier,
+        province: province || undefined,
+        district: district || undefined,
         city,
         neighborhood,
         address,
@@ -186,9 +193,59 @@ export default function PlaceOwnerPanel({ place }: { place: EditablePlaceFields 
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Province</label>
+              <select
+                value={province}
+                onChange={(e) => {
+                  setProvince(e.target.value);
+                  if (
+                    district &&
+                    e.target.value &&
+                    NEPAL_DISTRICTS.find((d) => d.name === district)?.province !== e.target.value
+                  ) {
+                    setDistrict('');
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
+              >
+                <option value="">Select Province</option>
+                {NEPAL_PROVINCES.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name} Province
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">District</label>
+              <select
+                value={district}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDistrict(next);
+                  const dObj = NEPAL_DISTRICTS.find((d) => d.name === next);
+                  if (dObj) setProvince(dObj.province);
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
+              >
+                <option value="">Select District</option>
+                {(province
+                  ? NEPAL_DISTRICTS.filter((d) => d.province === province)
+                  : NEPAL_DISTRICTS
+                ).map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name} ({d.headquarters})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">City *</label>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">City / Town *</label>
               <input
                 required
                 value={city}

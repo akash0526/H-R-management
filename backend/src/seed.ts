@@ -3,6 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import { supabase } from './supabase';
 import {
+  inferNearestDistrict,
+  normalizeDistrict,
+  normalizeProvince,
+} from './nepalRegions';
+import {
   VALID_CATEGORIES,
   VALID_PRICE_TIERS,
   isOneOf,
@@ -34,6 +39,8 @@ interface PreparedSeedPlace {
   slug: string;
   category: string;
   description: string | null;
+  province: string;
+  district: string;
   city: string;
   neighborhood: string | null;
   address: string | null;
@@ -135,12 +142,18 @@ async function runSeed() {
     const phoneRes = sanitizePhone(item?.phone, false);
     const coverRes = validateHttpsUrl(item?.cover_image_url);
 
+    const matchedDist =
+      normalizeDistrict(item?.district) || inferNearestDistrict(coords.lat, coords.lng);
+    const matchedProv = normalizeProvince(item?.province) || matchedDist.province;
+
     prepared.push({
       external_source_id: externalId,
       name: nameRes.value,
       slug,
       category,
       description: descRes.ok ? descRes.value : null,
+      province: matchedProv,
+      district: matchedDist.name,
       city: cityRes.value,
       neighborhood: neighRes.ok ? neighRes.value : null,
       address: addrRes.ok ? addrRes.value : null,
@@ -173,28 +186,48 @@ async function runSeed() {
   for (let i = 0; i < prepared.length; i += batchSize) {
     const slice = prepared.slice(i, i + batchSize);
     const slugs = slice.map((p) => p.slug);
+    const extIds = slice
+      .map((p) => p.external_source_id)
+      .filter((id): id is string => Boolean(id));
 
-    // Protect existing claimed or owner-managed listings from being overwritten!
-    const { data: existingRows, error: lookupError } = await supabase
-      .from('places')
-      .select('slug, is_claimed, owner_id, is_verified')
-      .in('slug', slugs);
+    // Protect existing claimed or owner-managed listings by BOTH slug and external_source_id!
+    const [bySlugRes, byExtRes] = await Promise.all([
+      supabase
+        .from('places')
+        .select('slug, external_source_id, is_claimed, owner_id, is_verified')
+        .in('slug', slugs),
+      extIds.length > 0
+        ? supabase
+            .from('places')
+            .select('slug, external_source_id, is_claimed, owner_id, is_verified')
+            .in('external_source_id', extIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
 
+    const lookupError = bySlugRes.error || byExtRes.error;
     if (lookupError) {
       console.error(`Batch ${i / batchSize + 1} pre-check failed:`, lookupError.message);
       failedBatches++;
       continue;
     }
 
-    const protectedSlugs = new Set(
-      (existingRows || [])
-        .filter((r: any) => r.is_claimed || r.owner_id !== null || r.is_verified)
-        .map((r: any) => r.slug)
-    );
+    const existingRows = [...(bySlugRes.data || []), ...(byExtRes.data || [])];
+    const protectedSlugs = new Set<string>();
+    const protectedExtIds = new Set<string>();
+
+    for (const r of existingRows as any[]) {
+      if (r.is_claimed || r.owner_id !== null || r.is_verified) {
+        if (r.slug) protectedSlugs.add(r.slug);
+        if (r.external_source_id) protectedExtIds.add(r.external_source_id);
+      }
+    }
 
     const safeToUpsert = slice
       .filter((p) => {
-        if (protectedSlugs.has(p.slug)) {
+        if (
+          protectedSlugs.has(p.slug) ||
+          (p.external_source_id && protectedExtIds.has(p.external_source_id))
+        ) {
           protectedSkippedCount++;
           return false;
         }

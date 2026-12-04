@@ -31,5 +31,7 @@ coverage/
 # Next.js / TypeScript
 *.tsbuildinfo
 
-# Generated seed script reports
+# Generated seed script reports & prepared JSON exports
 Seed data/photos/download_report.csv
+backend/data/
+

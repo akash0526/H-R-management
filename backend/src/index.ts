@@ -4,6 +4,19 @@ import dotenv from 'dotenv';
 import rateLimit from 'express-rate-limit';
 import { supabase, isSupabaseConfigured } from './supabase';
 import {
+  getLocalSeedCatalog,
+  queryLocalNearbyPlaces,
+  findLocalPlaceBySlug,
+  getNepalRegionDirectory,
+} from './localCatalog';
+import {
+  NEPAL_CENTER,
+  NEPAL_PROVINCES,
+  inferNearestDistrict,
+  normalizeDistrict,
+  normalizeProvince,
+} from './nepalRegions';
+import {
   requireAuth,
   requireAdmin,
   isConfiguredAdmin,
@@ -87,11 +100,36 @@ app.use(
 );
 app.use(express.json({ limit: '64kb' }));
 
-app.use('/api', (_req: Request, res: Response, next) => {
+function useLocalSeedMode(): boolean {
+  return (
+    !isSupabaseConfigured &&
+    process.env.NODE_ENV !== 'production' &&
+    process.env.NODE_ENV !== 'test' &&
+    process.env.DISABLE_LOCAL_SEED_FALLBACK !== '1'
+  );
+}
+
+app.use('/api', (req: Request, res: Response, next) => {
+  if (req.method === 'GET' && req.path === '/regions') {
+    next();
+    return;
+  }
+
   if (!isSupabaseConfigured && process.env.NODE_ENV !== 'test') {
+    const isReadOnlyDiscoveryRoute =
+      req.method === 'GET' &&
+      (req.path === '/places/nearby' ||
+        req.path === '/posts/nearby' ||
+        /^\/places\/[^/]+$/.test(req.path));
+
+    if (useLocalSeedMode() && isReadOnlyDiscoveryRoute) {
+      next();
+      return;
+    }
+
     res.status(503).json({
       error:
-        'Supabase is not configured yet. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in backend/.env to connect your database.',
+        'Supabase is not configured yet. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in backend/.env to enable accounts, saving, claims, and posting.',
     });
     return;
   }
@@ -110,9 +148,12 @@ function logDbError(context: string, err: unknown) {
 
 // 1. Health Check
 app.get('/health', (_req: Request, res: Response) => {
+  const localSeedActive = useLocalSeedMode();
   res.json({
     status: 'ok',
     supabaseConfigured: isSupabaseConfigured,
+    dataMode: isSupabaseConfigured ? 'supabase' : localSeedActive ? 'local_seed' : 'unconfigured',
+    localPlacesCount: localSeedActive ? getLocalSeedCatalog().length : undefined,
     timestamp: new Date().toISOString(),
   });
 });
@@ -126,52 +167,166 @@ app.get('/api/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   });
 });
 
-// 2. Discover Nearby Places (calls PostGIS RPC `get_nearby_places` with limit+1 pagination)
+// 1C. All-Nepal Region Directory (7 Provinces + 77 Districts)
+app.get('/api/regions', (_req: Request, res: Response) => {
+  const includeLocalCounts = useLocalSeedMode();
+  res.json(getNepalRegionDirectory(includeLocalCounts));
+});
+
+function parseDiscoveryFilters(req: Request):
+  | {
+      ok: true;
+      lat: number;
+      lng: number;
+      radiusMeters: number | null;
+      category: string | null;
+      tags: string[] | null;
+      province: string | null;
+      district: string | null;
+      searchQuery: string | null;
+    }
+  | { ok: false; error: string } {
+  const rawProvince = req.query.province ? String(req.query.province).trim() : '';
+  const province = rawProvince ? normalizeProvince(rawProvince) : null;
+  if (rawProvince && !province) {
+    return { ok: false, error: `Invalid Nepal province: "${rawProvince}".` };
+  }
+
+  const rawDistrict = req.query.district ? String(req.query.district).trim() : '';
+  const districtObj = rawDistrict ? normalizeDistrict(rawDistrict) : null;
+  if (rawDistrict && !districtObj) {
+    return { ok: false, error: `Invalid Nepal district: "${rawDistrict}".` };
+  }
+
+  const qRes = sanitizeOptionalText(req.query.q, 80);
+  if (!qRes.ok) {
+    return { ok: false, error: qRes.error };
+  }
+
+  const scopeAll = String(req.query.scope || '').toLowerCase() === 'all';
+  const hasRegionOrSearchFilter = Boolean(province || districtObj || qRes.value || scopeAll);
+
+  let coords: { lat: number; lng: number } | null = null;
+  if (req.query.lat !== undefined || req.query.lng !== undefined) {
+    coords = parseCoordinates(req.query.lat, req.query.lng);
+    if (!coords) {
+      return { ok: false, error: 'Valid lat (-90..90) and lng (-180..180) are required.' };
+    }
+  } else if (districtObj) {
+    coords = { lat: districtObj.lat, lng: districtObj.lng };
+  } else if (province) {
+    const provObj = NEPAL_PROVINCES.find((p) => p.name === province)!;
+    coords = { lat: provObj.lat, lng: provObj.lng };
+  } else if (hasRegionOrSearchFilter) {
+    coords = { lat: NEPAL_CENTER.lat, lng: NEPAL_CENTER.lng };
+  } else {
+    return { ok: false, error: 'Valid lat (-90..90) and lng (-180..180) are required.' };
+  }
+
+  let radiusMeters: number | null = 5000;
+  if (scopeAll || req.query.radius === '0' || req.query.radius === 'all') {
+    radiusMeters = null;
+  } else if (req.query.radius === undefined || req.query.radius === '') {
+    radiusMeters = hasRegionOrSearchFilter ? null : 5000;
+  } else {
+    const parsedRadius = parseBoundedInt(req.query.radius, 5000, 50, 100000);
+    if (parsedRadius === null) {
+      return { ok: false, error: 'radius, limit, and offset must be valid integers.' };
+    }
+    radiusMeters = parsedRadius;
+  }
+
+  const rawCategory = req.query.category ? String(req.query.category).trim() : '';
+  if (rawCategory && !isOneOf(rawCategory, VALID_CATEGORIES)) {
+    return { ok: false, error: 'Invalid category filter.' };
+  }
+
+  const tagsParam = req.query.tags ? String(req.query.tags) : '';
+  const parsedTags = tagsParam
+    ? tagsParam
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+    : [];
+  for (const tag of parsedTags) {
+    if (!isOneOf(tag, VALID_TAGS)) {
+      return { ok: false, error: `Invalid tag filter: ${tag}` };
+    }
+  }
+
+  return {
+    ok: true,
+    lat: coords.lat,
+    lng: coords.lng,
+    radiusMeters,
+    category: rawCategory || null,
+    tags: parsedTags.length > 0 ? parsedTags : null,
+    province: province || (districtObj ? districtObj.province : null),
+    district: districtObj ? districtObj.name : null,
+    searchQuery: qRes.value,
+  };
+}
+
+// 2. Discover Places Across Nepal (PostGIS RPC `get_nearby_places` or local_seed catalog)
 app.get('/api/places/nearby', async (req: Request, res: Response) => {
   try {
-    const coords = parseCoordinates(req.query.lat, req.query.lng);
-    if (!coords) {
-      res.status(400).json({ error: 'Valid lat (-90..90) and lng (-180..180) are required.' });
+    const filters = parseDiscoveryFilters(req);
+    if (!filters.ok) {
+      res.status(400).json({ error: filters.error });
       return;
     }
 
-    const radius = parseBoundedInt(req.query.radius, 5000, 50, 50000);
-    const limit = parseBoundedInt(req.query.limit, 20, 1, 50);
+    const limit = parseBoundedInt(req.query.limit, 20, 1, 100);
     const offset = parseBoundedInt(req.query.offset, 0, 0, 10000);
-    if (radius === null || limit === null || offset === null) {
+    if (limit === null || offset === null) {
       res.status(400).json({ error: 'radius, limit, and offset must be valid integers.' });
       return;
     }
 
-    const rawCategory = req.query.category ? String(req.query.category).trim() : '';
-    if (rawCategory && !isOneOf(rawCategory, VALID_CATEGORIES)) {
-      res.status(400).json({ error: 'Invalid category filter.' });
+    if (useLocalSeedMode()) {
+      const localResult = queryLocalNearbyPlaces({
+        lat: filters.lat,
+        lng: filters.lng,
+        radiusMeters: filters.radiusMeters,
+        category: filters.category,
+        tags: filters.tags,
+        province: filters.province,
+        district: filters.district,
+        searchQuery: filters.searchQuery,
+        limit,
+        offset,
+      });
+      res.json({ ...localResult, dataMode: 'local_seed' });
       return;
     }
 
-    const tagsParam = req.query.tags ? String(req.query.tags) : '';
-    const parsedTags = tagsParam
-      ? tagsParam
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : [];
-    for (const tag of parsedTags) {
-      if (!isOneOf(tag, VALID_TAGS)) {
-        res.status(400).json({ error: `Invalid tag filter: ${tag}` });
-        return;
-      }
-    }
-
-    const { data, error } = await supabase.rpc('get_nearby_places', {
-      user_lat: coords.lat,
-      user_lng: coords.lng,
-      radius_meters: radius,
-      filter_category: rawCategory || null,
-      filter_tags: parsedTags.length > 0 ? parsedTags : null,
+    let { data, error } = await supabase.rpc('get_nearby_places', {
+      user_lat: filters.lat,
+      user_lng: filters.lng,
+      radius_meters: filters.radiusMeters,
+      filter_category: filters.category,
+      filter_tags: filters.tags,
+      filter_province: filters.province,
+      filter_district: filters.district,
+      search_query: filters.searchQuery,
       page_limit: limit + 1,
       page_offset: offset,
     });
+
+    // Backward-compatible fallback if migration 003 hasn't been run on Supabase yet
+    if (error && (error as any).code === 'PGRST202') {
+      const legacy = await supabase.rpc('get_nearby_places', {
+        user_lat: filters.lat,
+        user_lng: filters.lng,
+        radius_meters: filters.radiusMeters ?? 50000,
+        filter_category: filters.category,
+        filter_tags: filters.tags,
+        page_limit: limit + 1,
+        page_offset: offset,
+      });
+      data = legacy.data;
+      error = legacy.error;
+    }
 
     if (error) {
       logDbError('GET /api/places/nearby', error);
@@ -189,52 +344,53 @@ app.get('/api/places/nearby', async (req: Request, res: Response) => {
   }
 });
 
-// 2B. Live Social Pulse: Recent Posts from Nearby Places (direct PostGIS spatial join)
+// 2B. Live Social Pulse: Recent Posts Across Nepal (PostGIS spatial join)
 app.get('/api/posts/nearby', async (req: Request, res: Response) => {
   try {
-    const coords = parseCoordinates(req.query.lat, req.query.lng);
-    if (!coords) {
-      res.status(400).json({ error: 'Valid lat (-90..90) and lng (-180..180) are required.' });
+    const filters = parseDiscoveryFilters(req);
+    if (!filters.ok) {
+      res.status(400).json({ error: filters.error });
       return;
     }
 
-    const radius = parseBoundedInt(req.query.radius, 5000, 50, 50000);
-    const limit = parseBoundedInt(req.query.limit, 30, 1, 50);
+    const limit = parseBoundedInt(req.query.limit, 30, 1, 100);
     const offset = parseBoundedInt(req.query.offset, 0, 0, 10000);
-    if (radius === null || limit === null || offset === null) {
+    if (limit === null || offset === null) {
       res.status(400).json({ error: 'radius, limit, and offset must be valid integers.' });
       return;
     }
 
-    const rawCategory = req.query.category ? String(req.query.category).trim() : '';
-    if (rawCategory && !isOneOf(rawCategory, VALID_CATEGORIES)) {
-      res.status(400).json({ error: 'Invalid category filter.' });
+    if (useLocalSeedMode()) {
+      res.json({ posts: [], hasMore: false, dataMode: 'local_seed' });
       return;
     }
 
-    const tagsParam = req.query.tags ? String(req.query.tags) : '';
-    const parsedTags = tagsParam
-      ? tagsParam
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : [];
-    for (const tag of parsedTags) {
-      if (!isOneOf(tag, VALID_TAGS)) {
-        res.status(400).json({ error: `Invalid tag filter: ${tag}` });
-        return;
-      }
-    }
-
-    const { data, error } = await supabase.rpc('get_nearby_posts', {
-      user_lat: coords.lat,
-      user_lng: coords.lng,
-      radius_meters: radius,
-      filter_category: rawCategory || null,
-      filter_tags: parsedTags.length > 0 ? parsedTags : null,
+    let { data, error } = await supabase.rpc('get_nearby_posts', {
+      user_lat: filters.lat,
+      user_lng: filters.lng,
+      radius_meters: filters.radiusMeters,
+      filter_category: filters.category,
+      filter_tags: filters.tags,
+      filter_province: filters.province,
+      filter_district: filters.district,
+      search_query: filters.searchQuery,
       page_limit: limit + 1,
       page_offset: offset,
     });
+
+    if (error && (error as any).code === 'PGRST202') {
+      const legacy = await supabase.rpc('get_nearby_posts', {
+        user_lat: filters.lat,
+        user_lng: filters.lng,
+        radius_meters: filters.radiusMeters ?? 50000,
+        filter_category: filters.category,
+        filter_tags: filters.tags,
+        page_limit: limit + 1,
+        page_offset: offset,
+      });
+      data = legacy.data;
+      error = legacy.error;
+    }
 
     if (error) {
       logDbError('GET /api/posts/nearby', error);
@@ -263,6 +419,8 @@ app.get('/api/posts/nearby', async (req: Request, res: Response) => {
         category: row.place_category,
         neighborhood: row.place_neighborhood,
         city: row.place_city,
+        district: row.place_district || null,
+        province: row.place_province || null,
       },
     }));
 
@@ -279,6 +437,16 @@ app.get('/api/places/:slug', async (req: Request, res: Response) => {
     const { slug } = req.params;
     if (!isValidSlug(slug)) {
       res.status(400).json({ error: 'Invalid place slug.' });
+      return;
+    }
+
+    if (useLocalSeedMode()) {
+      const localPlace = findLocalPlaceBySlug(slug);
+      if (!localPlace) {
+        res.status(404).json({ error: 'Place not found' });
+        return;
+      }
+      res.json({ place: localPlace, posts: [], dataMode: 'local_seed' });
       return;
     }
 
@@ -400,6 +568,23 @@ app.post('/api/places', requireAuth, async (req: AuthenticatedRequest, res: Resp
 
     const slug = slugifyPlaceName(nameRes.value);
 
+    const rawProvince = req.body.province ? String(req.body.province).trim() : '';
+    const explicitProvince = rawProvince ? normalizeProvince(rawProvince) : null;
+    if (rawProvince && !explicitProvince) {
+      res.status(400).json({ error: `Invalid Nepal province: "${rawProvince}".` });
+      return;
+    }
+
+    const rawDistrict = req.body.district ? String(req.body.district).trim() : '';
+    const explicitDistrict = rawDistrict ? normalizeDistrict(rawDistrict) : null;
+    if (rawDistrict && !explicitDistrict) {
+      res.status(400).json({ error: `Invalid Nepal district: "${rawDistrict}".` });
+      return;
+    }
+
+    const resolvedDistrict = explicitDistrict || inferNearestDistrict(coords.lat, coords.lng);
+    const resolvedProvince = explicitProvince || resolvedDistrict.province;
+
     const { data, error } = await supabase
       .from('places')
       .insert({
@@ -410,6 +595,8 @@ app.post('/api/places', requireAuth, async (req: AuthenticatedRequest, res: Resp
         slug,
         category: req.body.category,
         description: descRes.value,
+        province: resolvedProvince,
+        district: resolvedDistrict.name,
         city: cityRes.value,
         neighborhood: neighRes.value,
         address: addrRes.value,
@@ -482,6 +669,27 @@ app.patch('/api/places/:id', requireAuth, async (req: AuthenticatedRequest, res:
         return;
       }
       updates.city = cityRes.value;
+    }
+
+    if (req.body.province !== undefined && req.body.province !== '') {
+      const prov = normalizeProvince(req.body.province);
+      if (!prov) {
+        res.status(400).json({ error: 'Invalid Nepal province.' });
+        return;
+      }
+      updates.province = prov;
+    }
+
+    if (req.body.district !== undefined && req.body.district !== '') {
+      const dist = normalizeDistrict(req.body.district);
+      if (!dist) {
+        res.status(400).json({ error: 'Invalid Nepal district.' });
+        return;
+      }
+      updates.district = dist.name;
+      if (req.body.province === undefined) {
+        updates.province = dist.province;
+      }
     }
 
     if (req.body.category !== undefined) {

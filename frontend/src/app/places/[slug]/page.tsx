@@ -36,6 +36,8 @@ interface PlaceDetail {
   slug: string;
   category: string;
   description?: string;
+  province?: string | null;
+  district?: string | null;
   city: string;
   neighborhood?: string;
   address?: string;
@@ -162,6 +164,10 @@ export default async function PlaceDetailPage({
               <span>
                 {place.neighborhood ? `${place.neighborhood}, ` : ''}
                 {place.city}
+                {place.district && place.district !== place.city
+                  ? `, ${place.district} District`
+                  : ''}
+                {place.province ? ` • ${place.province} Province` : ''}
                 {place.address ? ` — ${place.address}` : ''}
               </span>
             </p>

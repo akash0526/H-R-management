@@ -368,3 +368,38 @@ test('public report endpoint validates place existence and enforces 10-per-IP ra
   );
   assert.equal(rateLimited.status, 429);
 });
+
+test('All-Nepal /api/regions, province/district search, and auto-inferred district onboarding work', async () => {
+  const regions = await request('GET', '/api/regions', undefined, null);
+  assert.equal(regions.status, 200);
+  assert.equal(regions.body.totalProvinces, 7);
+  assert.equal(regions.body.totalDistricts, 77);
+
+  // Invalid province or district returns 400
+  assert.equal((await request('GET', '/api/places/nearby?province=Atlantis', undefined, null)).status, 400);
+  assert.equal((await request('GET', '/api/places/nearby?district=Narnia', undefined, null)).status, 400);
+
+  // District query without explicit lat/lng/radius automatically centers on district & sets radius_meters = null
+  rpcHandler = async () => ({ data: [], error: null });
+  const ilamRes = await request('GET', '/api/places/nearby?district=Ilam&q=tea', undefined, null);
+  assert.equal(ilamRes.status, 200);
+  const lastRpc = rpcCalls[rpcCalls.length - 1];
+  assert.equal(lastRpc.fnName, 'get_nearby_places');
+  assert.equal(lastRpc.params.filter_district, 'Ilam');
+  assert.equal(lastRpc.params.filter_province, 'Koshi');
+  assert.equal(lastRpc.params.radius_meters, null);
+  assert.equal(lastRpc.params.search_query, 'tea');
+
+  // Creating a place in Dhangadhi (Kailali, Sudurpashchim) auto-infers district & province when omitted
+  const created = await request('POST', '/api/places', {
+    name: 'Far West Heritage Cafe',
+    category: 'cafe',
+    city: 'Dhangadhi',
+    lat: 28.694,
+    lng: 80.587,
+  });
+  assert.equal(created.status, 201);
+  assert.equal(lastInsert.body.district, 'Kailali');
+  assert.equal(lastInsert.body.province, 'Sudurpashchim');
+});
+
