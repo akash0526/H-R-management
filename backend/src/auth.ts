@@ -3,6 +3,12 @@ import { supabase } from './supabase';
 
 export interface AuthenticatedRequest extends Request {
   userId?: string;
+  userEmail?: string;
+}
+
+export function isConfiguredAdmin(userId?: string): boolean {
+  const adminId = process.env.ADMIN_USER_ID?.trim();
+  return Boolean(adminId && userId && userId === adminId);
 }
 
 export async function requireAuth(
@@ -16,7 +22,12 @@ export async function requireAuth(
     return;
   }
 
-  const token = authHeader.split(' ')[1];
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Missing bearer token.' });
+    return;
+  }
+
   const { data, error } = await supabase.auth.getUser(token);
 
   if (error || !data.user) {
@@ -25,5 +36,18 @@ export async function requireAuth(
   }
 
   req.userId = data.user.id;
+  req.userEmail = data.user.email;
+  next();
+}
+
+export function requireAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  if (!isConfiguredAdmin(req.userId)) {
+    res.status(403).json({ error: 'Forbidden: Admin access required.' });
+    return;
+  }
   next();
 }

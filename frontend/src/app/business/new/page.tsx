@@ -1,43 +1,34 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, MapPin, CheckCircle2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-
-const AVAILABLE_TAGS = [
-  { id: 'fast_wifi', label: 'Fast Wi-Fi' },
-  { id: 'power_backup', label: 'Power Backup' },
-  { id: 'mountain_view', label: 'Mountain View' },
-  { id: 'veg_vegan', label: 'Veg / Vegan' },
-  { id: 'live_music', label: 'Live Music' },
-  { id: 'pet_friendly', label: 'Pet Friendly' },
-];
+import { ArrowLeft, MapPin, CheckCircle2, Search, ArrowRight } from 'lucide-react';
+import { buildApiUrl } from '@/lib/api';
+import { AMENITY_TAGS, PLACE_CATEGORIES, PRESET_LOCATIONS } from '@/lib/constants';
+import { useAuthUser } from '@/lib/useAuthUser';
 
 export default function NewBusinessPage() {
+  const { user, accessToken } = useAuthUser();
+
   const [name, setName] = useState('');
   const [category, setCategory] = useState('cafe');
-  const [city, setCity] = useState('Pokhara');
-  const [neighborhood, setNeighborhood] = useState('Lakeside');
+  const [city, setCity] = useState('');
+  const [neighborhood, setNeighborhood] = useState('');
+  const [address, setAddress] = useState('');
   const [description, setDescription] = useState('');
-  const [lat, setLat] = useState('28.2096');
-  const [lng, setLng] = useState('83.9595');
+  const [lat, setLat] = useState('');
+  const [lng, setLng] = useState('');
+  const [locationLookup, setLocationLookup] = useState('');
+  const [lookingUp, setLookingUp] = useState(false);
   const [priceTier, setPriceTier] = useState('mid');
   const [whatsapp, setWhatsapp] = useState('');
   const [phone, setPhone] = useState('');
   const [tags, setTags] = useState<string[]>([]);
-  const [userId, setUserId] = useState<string | null>(null);
-  const [status, setStatus] = useState<{ type: 'idle' | 'loading' | 'success' | 'error'; message?: string }>({
-    type: 'idle',
-  });
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      setUserId(data.user?.id ?? null);
-    });
-  }, []);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+  const [createdSlug, setCreatedSlug] = useState<string | null>(null);
+  const [status, setStatus] = useState<{
+    type: 'idle' | 'loading' | 'success' | 'error';
+    message?: string;
+  }>({ type: 'idle' });
 
   const toggleTag = (tagId: string) => {
     setTags((prev) =>
@@ -46,30 +37,91 @@ export default function NewBusinessPage() {
   };
 
   const useCurrentLocation = () => {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition((pos) => {
-      setLat(pos.coords.latitude.toFixed(6));
-      setLng(pos.coords.longitude.toFixed(6));
-    });
+    if (!navigator.geolocation) {
+      setStatus({ type: 'error', message: 'Your browser does not support GPS.' });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(pos.coords.latitude.toFixed(6));
+        setLng(pos.coords.longitude.toFixed(6));
+        setStatus({ type: 'idle' });
+      },
+      () => {
+        setStatus({
+          type: 'error',
+          message: 'GPS access denied. Search your area below or enter coordinates manually.',
+        });
+      }
+    );
+  };
+
+  const handleLookupArea = async () => {
+    if (!locationLookup.trim()) return;
+    setLookingUp(true);
+    try {
+      const q = encodeURIComponent(`${locationLookup.trim()}, Nepal`);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?q=${q}&format=json&limit=1`
+      );
+      if (res.ok) {
+        const results = await res.json();
+        if (results.length > 0) {
+          setLat(parseFloat(results[0].lat).toFixed(6));
+          setLng(parseFloat(results[0].lon).toFixed(6));
+          if (!city.trim()) {
+            setCity(locationLookup.trim().split(',')[0].trim());
+          }
+          setStatus({ type: 'idle' });
+        } else {
+          setStatus({
+            type: 'error',
+            message: `Could not find coordinates for "${locationLookup.trim()}".`,
+          });
+        }
+      }
+    } catch {
+      setStatus({ type: 'error', message: 'Location lookup failed. Enter coordinates manually.' });
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const applyPreset = (preset: (typeof PRESET_LOCATIONS)[number]) => {
+    const parts = preset.label.split(',').map((s) => s.trim());
+    setNeighborhood(parts[0] || '');
+    setCity(parts[1] || parts[0] || '');
+    setLat(preset.lat.toFixed(6));
+    setLng(preset.lng.toFixed(6));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreatedSlug(null);
+
+    if (!accessToken) {
+      setStatus({ type: 'error', message: 'Please sign in first to list your business.' });
+      return;
+    }
+
+    const parsedLat = parseFloat(lat);
+    const parsedLng = parseFloat(lng);
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+      setStatus({
+        type: 'error',
+        message: 'Please set your location coordinates using GPS, area lookup, or manual entry.',
+      });
+      return;
+    }
+
     setStatus({ type: 'loading' });
 
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (!token) {
-        setStatus({ type: 'error', message: 'Please sign in first to list your business.' });
-        return;
-      }
-
-      const res = await fetch(`${apiUrl}/api/places`, {
+      const res = await fetch(buildApiUrl('/api/places'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           name,
@@ -77,8 +129,9 @@ export default function NewBusinessPage() {
           description,
           city,
           neighborhood,
-          lat: parseFloat(lat),
-          lng: parseFloat(lng),
+          address,
+          lat: parsedLat,
+          lng: parsedLng,
           price_tier: priceTier,
           tags,
           whatsapp,
@@ -86,20 +139,21 @@ export default function NewBusinessPage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setStatus({ type: 'error', message: data.error || 'Failed to create place' });
+        setStatus({ type: 'error', message: data.error || 'Failed to create listing.' });
         return;
       }
 
+      setCreatedSlug(data.place?.slug || null);
       setStatus({
         type: 'success',
-        message: `Created "${data.place.name}"!`,
+        message: `Published "${data.place.name}"! Your page is owner-managed and ready for updates.`,
       });
       setName('');
       setDescription('');
     } catch {
-      setStatus({ type: 'error', message: 'Network error — is the backend running?' });
+      setStatus({ type: 'error', message: 'Network error — could not reach the server.' });
     }
   };
 
@@ -107,7 +161,10 @@ export default function NewBusinessPage() {
     <div className="min-h-screen bg-stone-50 pb-16">
       <header className="bg-white border-b border-stone-200 px-4 py-3">
         <div className="max-w-2xl mx-auto flex items-center justify-between">
-          <Link href="/" className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700"
+          >
             <ArrowLeft className="w-4 h-4" />
             Back to Discover
           </Link>
@@ -115,18 +172,37 @@ export default function NewBusinessPage() {
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto p-4 mt-4">
+      <main className="max-w-2xl mx-auto p-4 mt-4 space-y-4">
+        {!user && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-amber-900">
+              Sign in before submitting so you are linked as the owner of your business page.
+            </p>
+            <Link
+              href="/login"
+              className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700"
+            >
+              Sign In
+            </Link>
+          </div>
+        )}
+
         <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm">
-          <h1 className="text-xl font-bold text-stone-900">List Your Hotel, Cafe, or Restaurant</h1>
+          <h1 className="text-xl font-bold text-stone-900">
+            List Your Hotel, Cafe, or Restaurant
+          </h1>
           <p className="text-xs text-stone-500 mt-1">
-            100% free. Connect directly with tourists and locals via WhatsApp, calls, and map directions.
+            Connect directly with travellers and locals via WhatsApp, calls, and map directions.
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-4 mt-6">
             <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Business Name *</label>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Business Name *
+              </label>
               <input
                 required
+                maxLength={120}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Himalayan Java Lakeside"
@@ -136,22 +212,25 @@ export default function NewBusinessPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Category *</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Category *
+                </label>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
                 >
-                  <option value="cafe">Cafe</option>
-                  <option value="restaurant">Restaurant</option>
-                  <option value="hotel">Hotel</option>
-                  <option value="homestay">Homestay</option>
-                  <option value="bar">Rooftop / Bar</option>
-                  <option value="street_food">Street Food</option>
+                  {PLACE_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.singularLabel}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Price Tier</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Price Tier
+                </label>
                 <select
                   value={priceTier}
                   onChange={(e) => setPriceTier(e.target.value)}
@@ -164,84 +243,153 @@ export default function NewBusinessPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {/* Intentional Location Selection (no silent Pokhara default) */}
+            <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-stone-800">
+                  Set Your Map Location *
+                </span>
+                <button
+                  type="button"
+                  onClick={useCurrentLocation}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Use Current GPS
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  value={locationLookup}
+                  onChange={(e) => setLocationLookup(e.target.value)}
+                  placeholder="Lookup town or street (e.g. Traffic Chowk, Butwal)"
+                  className="flex-1 px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={lookingUp || !locationLookup.trim()}
+                  onClick={handleLookupArea}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-stone-900 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  <Search className="w-3 h-3" />
+                  {lookingUp ? '...' : 'Find'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_LOCATIONS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => applyPreset(preset)}
+                    className="px-2.5 py-1 rounded-full bg-white border border-stone-200 text-[11px] text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-stone-600 mb-1">
+                    Latitude *
+                  </label>
+                  <input
+                    required
+                    value={lat}
+                    onChange={(e) => setLat(e.target.value)}
+                    placeholder="e.g. 27.7006"
+                    className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-stone-600 mb-1">
+                    Longitude *
+                  </label>
+                  <input
+                    required
+                    value={lng}
+                    onChange={(e) => setLng(e.target.value)}
+                    placeholder="e.g. 83.4484"
+                    className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">City *</label>
                 <input
                   required
+                  maxLength={80}
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Butwal, Pokhara"
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Neighborhood</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Neighborhood
+                </label>
                 <input
+                  maxLength={100}
                   value={neighborhood}
                   onChange={(e) => setNeighborhood(e.target.value)}
-                  placeholder="e.g. Lakeside, Thamel"
+                  placeholder="e.g. Kalikanagar, Lakeside"
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Street Address
+                </label>
+                <input
+                  maxLength={250}
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Optional street/landmark"
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
                 />
               </div>
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-stone-700">Coordinates (Lat / Lng) *</label>
-                <button
-                  type="button"
-                  onClick={useCurrentLocation}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:underline cursor-pointer"
-                >
-                  <MapPin className="w-3 h-3" />
-                  Use Current GPS
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  required
-                  value={lat}
-                  onChange={(e) => setLat(e.target.value)}
-                  placeholder="Latitude"
-                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
-                />
-                <input
-                  required
-                  value={lng}
-                  onChange={(e) => setLng(e.target.value)}
-                  placeholder="Longitude"
-                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1">Description</label>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">
+                Description
+              </label>
               <textarea
                 rows={3}
+                maxLength={2000}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Tell tourists & locals what makes your place special..."
+                placeholder="Tell visitors what makes your place special..."
                 className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-2">Tags & Amenities</label>
+              <label className="block text-xs font-semibold text-stone-700 mb-2">
+                Tags & Amenities
+              </label>
               <div className="flex flex-wrap gap-2">
-                {AVAILABLE_TAGS.map((tag) => {
+                {AMENITY_TAGS.map((tag) => {
+                  const Icon = tag.icon;
                   const active = tags.includes(tag.id);
                   return (
                     <button
                       key={tag.id}
                       type="button"
                       onClick={() => toggleTag(tag.id)}
-                      className={`px-3 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border cursor-pointer ${
                         active
                           ? 'bg-rose-50 border-rose-500 text-rose-700'
                           : 'bg-white border-stone-200 text-stone-600'
                       }`}
                     >
+                      <Icon className="w-3 h-3" />
                       {tag.label}
                     </button>
                   );
@@ -251,7 +399,9 @@ export default function NewBusinessPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">WhatsApp Number</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  WhatsApp Number
+                </label>
                 <input
                   value={whatsapp}
                   onChange={(e) => setWhatsapp(e.target.value)}
@@ -260,24 +410,38 @@ export default function NewBusinessPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">Phone Number</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Phone Number
+                </label>
                 <input
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+977 61..."
+                  placeholder="+977 71..."
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
                 />
               </div>
             </div>
 
             {status.type === 'error' && (
-              <p className="text-xs text-red-600 bg-red-50 p-3 rounded-xl">{status.message}</p>
-            )}
-            {status.type === 'success' && (
-              <p className="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-xl flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4" />
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
                 {status.message}
               </p>
+            )}
+            {status.type === 'success' && (
+              <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {status.message}
+                </span>
+                {createdSlug && (
+                  <Link
+                    href={`/places/${createdSlug}`}
+                    className="inline-flex items-center gap-1 font-bold text-emerald-900 underline"
+                  >
+                    View Page <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </div>
             )}
 
             <button
