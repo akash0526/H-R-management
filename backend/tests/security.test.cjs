@@ -1,56 +1,370 @@
-const { test, after } = require('node:test');
+process.env.NODE_ENV = 'test';
+
+const { test, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { supabase } = require('../dist/supabase');
 const { app } = require('../dist/index');
-// Isolated API tests with a fake client, not database/RLS tests.
-let user = 'user-a';
-let ownerMatch = false;
-let listMatch = false;
-let insertBody;
-let rpcResult = { data: { error: 'conflict' }, error: null };
-let rpcCalls = 0;
-supabase.auth.getUser = async () => ({ data: { user: { id: user } }, error: null });
-supabase.rpc = async () => { rpcCalls++; return rpcResult; };
-supabase.from = (table) => ({
-  select() { return this; }, eq() { return this; },
-  maybeSingle: async () => ({ data: (table === 'places' ? ownerMatch : listMatch) ? { id: 'owned' } : null, error: null }),
-  insert(body) { insertBody = body; return this; },
-  upsert(body) { insertBody = body; return this; },
-  single: async () => ({ data: { id: 'created' }, error: null }),
-});
+
+const USER_A = '11111111-1111-4111-8111-111111111111';
+const USER_B = '22222222-2222-4222-8222-222222222222';
+const PLACE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const BOARD_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const OTHER_BOARD_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const CLAIM_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const REPORT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const POST_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+
+// Stateful mock DB that actually checks .eq() column & value filters!
+let currentUser = { id: USER_A, email: 'owner@example.com' };
+let dbTables = {};
+let rpcCalls = [];
+let rpcHandler = async () => ({ data: [], error: null });
+let lastInsert = null;
+let lastUpdate = null;
+
+function resetMockState() {
+  currentUser = { id: USER_A, email: 'owner@example.com' };
+  rpcCalls = [];
+  lastInsert = null;
+  lastUpdate = null;
+  dbTables = {
+    places: [
+      {
+        id: PLACE_ID,
+        owner_id: USER_A,
+        is_claimed: true,
+        is_verified: false,
+        name: 'Himalayan Java Lakeside',
+        slug: 'himalayan-java-lakeside',
+        category: 'cafe',
+        city: 'Pokhara',
+      },
+    ],
+    posts: [
+      {
+        id: POST_ID,
+        place_id: PLACE_ID,
+        author_id: USER_A,
+        post_type: 'update',
+        caption: 'Fresh pour-over today!',
+        media_urls: [],
+        created_at: new Date().toISOString(),
+      },
+    ],
+    saved_lists: [
+      {
+        id: BOARD_ID,
+        user_id: USER_A,
+        title: 'My Pokhara Cafes',
+        is_public: false,
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: OTHER_BOARD_ID,
+        user_id: USER_B,
+        title: 'User B Private Board',
+        is_public: false,
+        created_at: new Date().toISOString(),
+      },
+    ],
+    saved_list_items: [],
+    claim_requests: [],
+    place_reports: [{ id: REPORT_ID, place_id: PLACE_ID, reason: 'Wrong pin', status: 'open' }],
+  };
+}
+
+resetMockState();
+
+supabase.auth.getUser = async (token) => {
+  if (token === 'invalid') {
+    return { data: { user: null }, error: { message: 'Invalid JWT' } };
+  }
+  return { data: { user: currentUser }, error: null };
+};
+
+supabase.rpc = async (fnName, params) => {
+  rpcCalls.push({ fnName, params });
+  return rpcHandler(fnName, params);
+};
+
+supabase.from = (table) => {
+  const filters = [];
+  let pendingOp = 'select';
+  let payload = null;
+  let simulatedError = null;
+
+  const matchesFilters = (row) =>
+    filters.every(({ col, val }) => row[col] === val);
+
+  const builder = {
+    select() {
+      return builder;
+    },
+    eq(col, val) {
+      filters.push({ col, val });
+      return builder;
+    },
+    order() {
+      return builder;
+    },
+    limit() {
+      return builder;
+    },
+    insert(body) {
+      pendingOp = 'insert';
+      payload = body;
+      lastInsert = { table, body };
+      return builder;
+    },
+    upsert(body) {
+      pendingOp = 'upsert';
+      payload = body;
+      lastInsert = { table, body };
+      return builder;
+    },
+    update(body) {
+      pendingOp = 'update';
+      payload = body;
+      lastUpdate = { table, body, filters: [...filters] };
+      return builder;
+    },
+    delete() {
+      pendingOp = 'delete';
+      return builder;
+    },
+    async maybeSingle() {
+      if (simulatedError) return { data: null, error: simulatedError };
+      const rows = dbTables[table] || [];
+      if (pendingOp === 'update') {
+        const idx = rows.findIndex(matchesFilters);
+        if (idx === -1) return { data: null, error: null };
+        rows[idx] = { ...rows[idx], ...payload };
+        return { data: rows[idx], error: null };
+      }
+      const found = rows.find(matchesFilters) || null;
+      return { data: found, error: null };
+    },
+    async single() {
+      if (simulatedError) return { data: null, error: simulatedError };
+      const rows = dbTables[table] || [];
+      if (pendingOp === 'insert' || pendingOp === 'upsert') {
+        const created = { id: '99999999-9999-4999-8999-999999999999', ...payload };
+        rows.push(created);
+        return { data: created, error: null };
+      }
+      if (pendingOp === 'update') {
+        const idx = rows.findIndex(matchesFilters);
+        if (idx === -1) return { data: null, error: { message: 'Row not found' } };
+        rows[idx] = { ...rows[idx], ...payload };
+        return { data: rows[idx], error: null };
+      }
+      const found = rows.find(matchesFilters);
+      if (!found) return { data: null, error: { message: 'No rows' } };
+      return { data: found, error: null };
+    },
+    then(resolve, reject) {
+      try {
+        const rows = dbTables[table] || [];
+        if (pendingOp === 'delete') {
+          dbTables[table] = rows.filter((r) => !matchesFilters(r));
+          return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+        }
+        const matched = rows.filter(matchesFilters);
+        return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
+      } catch (e) {
+        return Promise.reject(e).then(resolve, reject);
+      }
+    },
+  };
+  return builder;
+};
+
 const server = app.listen(0, '127.0.0.1');
 after(() => server.close());
-async function post(path, body = {}, token = true) {
+beforeEach(() => resetMockState());
+
+async function request(method, path, body = undefined, token = 'valid-token') {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer fake' } : {}) }, body: JSON.stringify(body),
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, body: await res.json() };
 }
-test('security controls reject unauthorized writes and fail closed', async () => {
-  assert.equal((await post('/api/posts', { place_id: 'p', caption: 'hello' }, false)).status, 401);
-  ownerMatch = false;
-  assert.equal((await post('/api/posts', { place_id: 'p', caption: 'hello' })).status, 403);
-  ownerMatch = true;
-  assert.equal((await post('/api/posts', { place_id: 'p', caption: 'hello' })).status, 201);
-  assert.equal(insertBody.author_id, 'user-a');
-  listMatch = false;
-  assert.equal((await post('/api/lists/other/items', { place_id: 'p' })).status, 404);
-  listMatch = true;
-  assert.equal((await post('/api/lists/mine/items', { place_id: 'p' })).status, 201);
-  assert.equal((await post('/api/lists', { title: 'Private board' })).status, 201);
-  assert.equal(insertBody.is_public, false);
-  delete process.env.ADMIN_USER_ID;
-  assert.equal((await post('/api/admin/claims/c/approve')).status, 403);
-  process.env.ADMIN_USER_ID = 'other';
-  assert.equal((await post('/api/admin/claims/c/approve')).status, 403);
-  assert.equal(rpcCalls, 0);
-  process.env.ADMIN_USER_ID = 'user-a';
-  assert.equal((await post('/api/admin/claims/c/approve')).status, 409);
-  rpcResult = { data: { place: { id: 'p' } }, error: null };
-  assert.equal((await post('/api/admin/claims/c/approve')).status, 200);
+
+test('pagination & validation: nearby places requests limit+1, slices accurately, and masks DB errors', async () => {
+  // Invalid coordinates rejected with 400
+  assert.equal((await request('GET', '/api/places/nearby?lat=999&lng=83.9', undefined, null)).status, 400);
+  assert.equal((await request('GET', '/api/places/nearby?lat=28.2&lng=83.9&category=invalid_cat', undefined, null)).status, 400);
+
+  // Return 3 rows when limit=2 -> hasMore must be true and places length must be 2
+  rpcHandler = async () => ({
+    data: [{ id: '1', name: 'A' }, { id: '2', name: 'B' }, { id: '3', name: 'C' }],
+    error: null,
+  });
+  const page1 = await request('GET', '/api/places/nearby?lat=28.2096&lng=83.9595&limit=2&offset=20', undefined, null);
+  assert.equal(page1.status, 200);
+  assert.equal(page1.body.places.length, 2);
+  assert.equal(page1.body.hasMore, true);
+  assert.equal(rpcCalls[0].params.page_limit, 3); // limit + 1!
+  assert.equal(rpcCalls[0].params.page_offset, 20);
+
+  // Internal DB error must NOT leak raw SQL text to client
+  rpcHandler = async () => ({
+    data: null,
+    error: { message: 'SECRET_POSTGRES_INTERNAL_SCHEMA_DETAIL' },
+  });
+  const failed = await request('GET', '/api/places/nearby?lat=28.2096&lng=83.9595', undefined, null);
+  assert.equal(failed.status, 500);
+  assert.ok(!JSON.stringify(failed.body).includes('SECRET_POSTGRES_INTERNAL_SCHEMA_DETAIL'));
 });
-test('public report endpoint has its own per-IP limit', async () => {
-  for (let i = 0; i < 10; i++) assert.equal((await post('/api/places/p/report', { reason: 'closed' }, false)).status, 201);
-  const result = await fetch(`http://127.0.0.1:${server.address().port}/api/places/p/report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'closed' }) });
-  assert.equal(result.status, 429);
+
+test('Live Pulse calls get_nearby_posts directly with category & tag filters', async () => {
+  rpcHandler = async () => ({
+    data: [
+      {
+        id: POST_ID,
+        place_id: PLACE_ID,
+        author_id: USER_A,
+        post_type: 'special',
+        caption: 'Momos!',
+        media_urls: [],
+        created_at: new Date().toISOString(),
+        place_name: 'Himalayan Java',
+        place_slug: 'himalayan-java',
+        place_category: 'cafe',
+        place_city: 'Pokhara',
+        distance_meters: 120,
+      },
+    ],
+    error: null,
+  });
+
+  const res = await request(
+    'GET',
+    '/api/posts/nearby?lat=28.2096&lng=83.9595&radius=1000&category=cafe&tags=fast_wifi',
+    undefined,
+    null
+  );
+  assert.equal(res.status, 200);
+  assert.equal(rpcCalls[0].fnName, 'get_nearby_posts');
+  assert.deepEqual(rpcCalls[0].params.filter_tags, ['fast_wifi']);
+  assert.equal(res.body.posts[0].places.slug, 'himalayan-java');
+});
+
+test('ownership enforcement checks actual column filters on posts, places, and boards', async () => {
+  // Missing auth -> 401
+  assert.equal(
+    (await request('POST', '/api/posts', { place_id: PLACE_ID, caption: 'Hi' }, null)).status,
+    401
+  );
+
+  // Non-owner USER_B tries to post to USER_A's place -> 403
+  currentUser = { id: USER_B, email: 'intruder@example.com' };
+  assert.equal(
+    (await request('POST', '/api/posts', { place_id: PLACE_ID, caption: 'Spoofed post' })).status,
+    403
+  );
+
+  // Non-owner USER_B tries to edit USER_A's place -> 403
+  assert.equal(
+    (await request('PATCH', `/api/places/${PLACE_ID}`, { name: 'Hacked Name' })).status,
+    403
+  );
+
+  // Owner USER_A posts with http:// (non-https) media URL -> 400
+  currentUser = { id: USER_A, email: 'owner@example.com' };
+  assert.equal(
+    (
+      await request('POST', '/api/posts', {
+        place_id: PLACE_ID,
+        caption: 'Photo',
+        media_urls: ['http://insecure.example.com/a.jpg'],
+      })
+    ).status,
+    400
+  );
+
+  // Owner USER_A posts valid https media -> 201
+  const createdPost = await request('POST', '/api/posts', {
+    place_id: PLACE_ID,
+    caption: 'Live acoustic session tonight!',
+    post_type: 'event',
+    media_urls: ['https://example.supabase.co/storage/v1/object/public/media/pic.webp'],
+  });
+  assert.equal(createdPost.status, 201);
+  assert.equal(lastInsert.body.author_id, USER_A);
+
+  // Board ownership: USER_A cannot add items to or toggle privacy on USER_B's board
+  assert.equal(
+    (await request('POST', `/api/lists/${OTHER_BOARD_ID}/items`, { place_id: PLACE_ID })).status,
+    404
+  );
+  assert.equal(
+    (await request('PATCH', `/api/lists/${OTHER_BOARD_ID}`, { is_public: true })).status,
+    404
+  );
+
+  // USER_A can create private-by-default board, add item, and toggle is_public
+  const newBoard = await request('POST', '/api/lists', { title: 'Butwal Food Trail' });
+  assert.equal(newBoard.status, 201);
+  assert.equal(lastInsert.body.is_public, false);
+
+  assert.equal(
+    (await request('POST', `/api/lists/${BOARD_ID}/items`, { place_id: PLACE_ID })).status,
+    201
+  );
+  const toggled = await request('PATCH', `/api/lists/${BOARD_ID}`, { is_public: true });
+  assert.equal(toggled.status, 200);
+  assert.equal(toggled.body.list.is_public, true);
+});
+
+test('admin endpoints fail closed when ADMIN_USER_ID is unset or mismatched, and succeed for admin', async () => {
+  delete process.env.ADMIN_USER_ID;
+  assert.equal((await request('GET', '/api/admin/overview')).status, 403);
+  assert.equal((await request('POST', `/api/admin/claims/${CLAIM_ID}/approve`)).status, 403);
+
+  process.env.ADMIN_USER_ID = USER_B;
+  assert.equal((await request('POST', `/api/admin/claims/${CLAIM_ID}/approve`)).status, 403);
+  assert.equal(rpcCalls.length, 0);
+
+  process.env.ADMIN_USER_ID = USER_A;
+  rpcHandler = async () => ({ data: { error: 'conflict' }, error: null });
+  assert.equal((await request('POST', `/api/admin/claims/${CLAIM_ID}/approve`)).status, 409);
+
+  rpcHandler = async () => ({ data: { place: { id: PLACE_ID } }, error: null });
+  assert.equal((await request('POST', `/api/admin/claims/${CLAIM_ID}/approve`)).status, 200);
+
+  rpcHandler = async () => ({ data: { claim: { id: CLAIM_ID, status: 'rejected' } }, error: null });
+  assert.equal((await request('POST', `/api/admin/claims/${CLAIM_ID}/reject`)).status, 200);
+
+  const reportPatch = await request('PATCH', `/api/admin/reports/${REPORT_ID}`, {
+    status: 'resolved',
+  });
+  assert.equal(reportPatch.status, 200);
+  assert.equal(reportPatch.body.report.status, 'resolved');
+});
+
+test('public report endpoint validates place existence and enforces 10-per-IP rate limit', async () => {
+  const unknownPlace = '00000000-0000-4000-8000-000000000000';
+  assert.equal(
+    (await request('POST', `/api/places/${unknownPlace}/report`, { reason: 'closed' }, null)).status,
+    404
+  );
+
+  // Already used 1 request on the rate limiter above; 9 more should return 201, then 11th returns 429
+  for (let i = 0; i < 9; i++) {
+    const res = await request('POST', `/api/places/${PLACE_ID}/report`, { reason: 'closed' }, null);
+    assert.equal(res.status, 201);
+  }
+  const rateLimited = await request(
+    'POST',
+    `/api/places/${PLACE_ID}/report`,
+    { reason: 'closed' },
+    null
+  );
+  assert.equal(rateLimited.status, 429);
 });

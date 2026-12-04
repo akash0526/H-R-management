@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Send, Calendar, ImagePlus } from 'lucide-react';
+import { Send, Calendar, ImagePlus, X } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { compressAndUploadImage } from '@/lib/uploadImage';
+import { buildApiUrl } from '@/lib/api';
 
 interface CreatePostFormProps {
   placeId: string;
@@ -19,18 +20,10 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [userId, setUserId] = useState<string | null>(null);
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      setUserId(data.user?.id ?? null);
-    });
-  }, []);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadingImage(true);
     setError('');
@@ -46,7 +39,7 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!caption.trim()) return;
+    if (!caption.trim() || uploadingImage) return;
 
     setSubmitting(true);
     setError('');
@@ -59,7 +52,10 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
         return;
       }
 
-      const res = await fetch(`${apiUrl}/api/posts`, {
+      const eventIso =
+        postType === 'event' && eventDate ? new Date(eventDate).toISOString() : null;
+
+      const res = await fetch(buildApiUrl('/api/posts'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -70,7 +66,7 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
           post_type: postType,
           caption: caption.trim(),
           media_urls: mediaUrl.trim() ? [mediaUrl.trim()] : [],
-          event_date: postType === 'event' && eventDate ? eventDate : null,
+          event_date: eventIso,
         }),
       });
 
@@ -85,7 +81,7 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
       setEventDate('');
       router.refresh();
     } catch {
-      setError('Network error — is the backend running?');
+      setError('Network error — could not reach the server.');
     } finally {
       setSubmitting(false);
     }
@@ -96,8 +92,8 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
       onSubmit={handleSubmit}
       className="bg-white rounded-2xl border border-stone-200 p-4 space-y-3 shadow-sm"
     >
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-bold text-stone-800">Post an Update</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-stone-800">Publish an Owner Update</span>
         <div className="flex gap-1.5">
           {(['update', 'special', 'event', 'vibe'] as const).map((type) => (
             <button
@@ -118,6 +114,7 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
 
       <textarea
         required
+        maxLength={1000}
         rows={2}
         value={caption}
         onChange={(e) => setCaption(e.target.value)}
@@ -126,11 +123,33 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer">
-          <ImagePlus className="w-3.5 h-3.5" />
-          {uploadingImage ? 'Compressing & uploading...' : mediaUrl ? 'Photo attached ✓' : 'Upload Photo'}
-          <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
-        </label>
+        <div className="flex items-center gap-2">
+          <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer">
+            <ImagePlus className="w-3.5 h-3.5" />
+            {uploadingImage
+              ? 'Compressing & uploading...'
+              : mediaUrl
+              ? 'Photo attached ✓'
+              : 'Upload Photo'}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              disabled={uploadingImage || submitting}
+              onChange={handleFileChange}
+              className="hidden"
+            />
+          </label>
+          {mediaUrl && !uploadingImage && (
+            <button
+              type="button"
+              onClick={() => setMediaUrl('')}
+              title="Remove attached photo"
+              className="p-1.5 rounded-lg border border-stone-200 text-stone-500 hover:text-stone-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
         {postType === 'event' && (
           <div className="flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0" />
@@ -144,16 +163,16 @@ export default function CreatePostForm({ placeId }: CreatePostFormProps) {
         )}
       </div>
 
-      {error && <p className="text-xs text-red-600">{error}</p>}
+      {error && <p className="text-xs text-red-600 bg-red-50 p-2 rounded-lg">{error}</p>}
 
       <div className="flex justify-end">
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || uploadingImage || !caption.trim()}
           className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-50 cursor-pointer"
         >
           <Send className="w-3.5 h-3.5" />
-          {submitting ? 'Posting...' : 'Publish'}
+          {uploadingImage ? 'Uploading...' : submitting ? 'Posting...' : 'Publish'}
         </button>
       </div>
     </form>
