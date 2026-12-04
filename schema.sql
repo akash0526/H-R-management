@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS public.places (
     category IN ('hotel', 'homestay', 'cafe', 'restaurant', 'bar', 'street_food')
   ),
   description TEXT,
-  city TEXT NOT NULL,          -- e.g., 'Pokhara', 'Kathmandu', 'Butwal'
+  province TEXT,               -- e.g., 'Koshi', 'Madhesh', 'Bagmati', 'Gandaki', 'Lumbini', 'Karnali', 'Sudurpashchim'
+  district TEXT,               -- Official 77-district name, e.g., 'Rupandehi', 'Kaski', 'Ilam', 'Mugu'
+  city TEXT NOT NULL,          -- e.g., 'Pokhara', 'Kathmandu', 'Butwal', 'Janakpur'
   neighborhood TEXT,           -- e.g., 'Lakeside', 'Thamel', 'Jhamsikhel'
   address TEXT,
   location GEOGRAPHY(Point, 4326) NOT NULL, -- (longitude, latitude)
@@ -42,9 +44,11 @@ CREATE TABLE IF NOT EXISTS public.places (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Spatial, tag, city, and external source indexes
+-- Spatial, tag, regional, and external source indexes
 CREATE INDEX IF NOT EXISTS idx_places_location ON public.places USING GIST (location);
 CREATE INDEX IF NOT EXISTS idx_places_tags ON public.places USING GIN (tags);
+CREATE INDEX IF NOT EXISTS idx_places_province ON public.places (province);
+CREATE INDEX IF NOT EXISTS idx_places_district ON public.places (district);
 CREATE INDEX IF NOT EXISTS idx_places_city ON public.places (city);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_places_external_source_id
   ON public.places (external_source_id)
@@ -108,16 +112,20 @@ CREATE TABLE IF NOT EXISTS public.place_reports (
 
 -- 6. PostGIS RPC Functions
 
--- 6A. Nearby Places with bounded pagination and tie-breaker ordering
+-- 6A. Nearby / Regional Places with bounded pagination, province/district/search filters
 DROP FUNCTION IF EXISTS public.get_nearby_places(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[]);
 DROP FUNCTION IF EXISTS public.get_nearby_places(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], INTEGER, INTEGER);
+DROP FUNCTION IF EXISTS public.get_nearby_places(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, TEXT, INTEGER, INTEGER);
 
 CREATE OR REPLACE FUNCTION public.get_nearby_places(
   user_lat DOUBLE PRECISION,
   user_lng DOUBLE PRECISION,
-  radius_meters INTEGER DEFAULT 5000,
+  radius_meters INTEGER DEFAULT NULL,
   filter_category TEXT DEFAULT NULL,
   filter_tags TEXT[] DEFAULT NULL,
+  filter_province TEXT DEFAULT NULL,
+  filter_district TEXT DEFAULT NULL,
+  search_query TEXT DEFAULT NULL,
   page_limit INTEGER DEFAULT 20,
   page_offset INTEGER DEFAULT 0
 )
@@ -130,6 +138,8 @@ RETURNS TABLE (
   slug TEXT,
   category TEXT,
   description TEXT,
+  province TEXT,
+  district TEXT,
   city TEXT,
   neighborhood TEXT,
   address TEXT,
@@ -155,6 +165,8 @@ AS $$
     p.slug,
     p.category,
     p.description,
+    p.province,
+    p.district,
     p.city,
     p.neighborhood,
     p.address,
@@ -171,19 +183,34 @@ AS $$
     ) AS distance_meters
   FROM public.places p
   WHERE
-    ST_DWithin(
-      p.location,
-      ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
-      LEAST(GREATEST(COALESCE(radius_meters, 5000), 50), 50000)
+    (
+      radius_meters IS NULL
+      OR radius_meters <= 0
+      OR ST_DWithin(
+        p.location,
+        ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
+        LEAST(GREATEST(radius_meters, 50), 100000)
+      )
     )
     AND (filter_category IS NULL OR p.category = filter_category)
     AND (filter_tags IS NULL OR p.tags @> filter_tags)
+    AND (filter_province IS NULL OR LOWER(p.province) = LOWER(filter_province))
+    AND (filter_district IS NULL OR LOWER(p.district) = LOWER(filter_district))
+    AND (
+      search_query IS NULL
+      OR TRIM(search_query) = ''
+      OR p.name ILIKE '%' || TRIM(search_query) || '%'
+      OR p.city ILIKE '%' || TRIM(search_query) || '%'
+      OR COALESCE(p.neighborhood, '') ILIKE '%' || TRIM(search_query) || '%'
+      OR COALESCE(p.district, '') ILIKE '%' || TRIM(search_query) || '%'
+      OR COALESCE(p.province, '') ILIKE '%' || TRIM(search_query) || '%'
+    )
   ORDER BY distance_meters ASC, p.id ASC
   LIMIT LEAST(GREATEST(COALESCE(page_limit, 20), 1), 100)
   OFFSET GREATEST(COALESCE(page_offset, 0), 0);
 $$;
 
--- 6B. Single Place by Slug with decoded lat/lng
+-- 6B. Single Place by Slug with decoded lat/lng & province/district
 DROP FUNCTION IF EXISTS public.get_place_by_slug(TEXT);
 
 CREATE OR REPLACE FUNCTION public.get_place_by_slug(target_slug TEXT)
@@ -196,6 +223,8 @@ RETURNS TABLE (
   slug TEXT,
   category TEXT,
   description TEXT,
+  province TEXT,
+  district TEXT,
   city TEXT,
   neighborhood TEXT,
   address TEXT,
@@ -222,6 +251,8 @@ AS $$
     p.slug,
     p.category,
     p.description,
+    p.province,
+    p.district,
     p.city,
     p.neighborhood,
     p.address,
@@ -239,15 +270,18 @@ AS $$
   LIMIT 1;
 $$;
 
--- 6C. Nearby Posts (Live Pulse) via direct PostGIS spatial join
+-- 6C. Nearby / Regional Posts (Live Pulse) via direct PostGIS spatial join
 DROP FUNCTION IF EXISTS public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], INTEGER, INTEGER);
+DROP FUNCTION IF EXISTS public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, INTEGER, INTEGER);
 
 CREATE OR REPLACE FUNCTION public.get_nearby_posts(
   user_lat DOUBLE PRECISION,
   user_lng DOUBLE PRECISION,
-  radius_meters INTEGER DEFAULT 5000,
+  radius_meters INTEGER DEFAULT NULL,
   filter_category TEXT DEFAULT NULL,
   filter_tags TEXT[] DEFAULT NULL,
+  filter_province TEXT DEFAULT NULL,
+  filter_district TEXT DEFAULT NULL,
   page_limit INTEGER DEFAULT 30,
   page_offset INTEGER DEFAULT 0
 )
@@ -265,6 +299,8 @@ RETURNS TABLE (
   place_category TEXT,
   place_neighborhood TEXT,
   place_city TEXT,
+  place_district TEXT,
+  place_province TEXT,
   distance_meters DOUBLE PRECISION
 )
 LANGUAGE sql
@@ -285,6 +321,8 @@ AS $$
     p.category AS place_category,
     p.neighborhood AS place_neighborhood,
     p.city AS place_city,
+    p.district AS place_district,
+    p.province AS place_province,
     ST_Distance(
       p.location,
       ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography
@@ -292,13 +330,19 @@ AS $$
   FROM public.posts po
   INNER JOIN public.places p ON p.id = po.place_id
   WHERE
-    ST_DWithin(
-      p.location,
-      ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
-      LEAST(GREATEST(COALESCE(radius_meters, 5000), 50), 50000)
+    (
+      radius_meters IS NULL
+      OR radius_meters <= 0
+      OR ST_DWithin(
+        p.location,
+        ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
+        LEAST(GREATEST(radius_meters, 50), 100000)
+      )
     )
     AND (filter_category IS NULL OR p.category = filter_category)
     AND (filter_tags IS NULL OR p.tags @> filter_tags)
+    AND (filter_province IS NULL OR LOWER(p.province) = LOWER(filter_province))
+    AND (filter_district IS NULL OR LOWER(p.district) = LOWER(filter_district))
   ORDER BY po.created_at DESC, po.id DESC
   LIMIT LEAST(GREATEST(COALESCE(page_limit, 30), 1), 100)
   OFFSET GREATEST(COALESCE(page_offset, 0), 0);

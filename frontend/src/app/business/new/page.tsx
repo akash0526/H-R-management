@@ -4,7 +4,13 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, MapPin, CheckCircle2, Search, ArrowRight } from 'lucide-react';
 import { buildApiUrl } from '@/lib/api';
-import { AMENITY_TAGS, PLACE_CATEGORIES, PRESET_LOCATIONS } from '@/lib/constants';
+import { AMENITY_TAGS, PLACE_CATEGORIES } from '@/lib/constants';
+import {
+  NEPAL_DISTRICTS,
+  NEPAL_HUB_PRESETS,
+  NEPAL_PROVINCES,
+  NepalHubPreset,
+} from '@/lib/nepalRegions';
 import { useAuthUser } from '@/lib/useAuthUser';
 
 export default function NewBusinessPage() {
@@ -12,6 +18,8 @@ export default function NewBusinessPage() {
 
   const [name, setName] = useState('');
   const [category, setCategory] = useState('cafe');
+  const [province, setProvince] = useState('');
+  const [district, setDistrict] = useState('');
   const [city, setCity] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
   const [address, setAddress] = useState('');
@@ -87,12 +95,31 @@ export default function NewBusinessPage() {
     }
   };
 
-  const applyPreset = (preset: (typeof PRESET_LOCATIONS)[number]) => {
+  const applyPreset = (preset: NepalHubPreset) => {
     const parts = preset.label.split(',').map((s) => s.trim());
-    setNeighborhood(parts[0] || '');
-    setCity(parts[1] || parts[0] || '');
+    setProvince(preset.province);
+    setDistrict(preset.district);
+    setCity(parts[1] || parts[0].split('(')[0].trim() || preset.district);
+    if (parts.length > 1) {
+      setNeighborhood(parts[0]);
+    }
     setLat(preset.lat.toFixed(6));
     setLng(preset.lng.toFixed(6));
+  };
+
+  const handleDistrictChange = (nextDistrict: string) => {
+    setDistrict(nextDistrict);
+    const distObj = NEPAL_DISTRICTS.find((d) => d.name === nextDistrict);
+    if (distObj) {
+      setProvince(distObj.province);
+      if (!city.trim()) {
+        setCity(distObj.headquarters.split('/')[0].trim());
+      }
+      if (!lat.trim() && !lng.trim()) {
+        setLat(distObj.lat.toFixed(6));
+        setLng(distObj.lng.toFixed(6));
+      }
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -127,6 +154,8 @@ export default function NewBusinessPage() {
           name,
           category,
           description,
+          province: province || undefined,
+          district: district || undefined,
           city,
           neighborhood,
           address,
@@ -278,16 +307,27 @@ export default function NewBusinessPage() {
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {PRESET_LOCATIONS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => applyPreset(preset)}
-                    className="px-2.5 py-1 rounded-full bg-white border border-stone-200 text-[11px] text-stone-600 hover:bg-stone-100 cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {[
+                  'Thamel, Kathmandu',
+                  'Lakeside, Pokhara',
+                  'Butwal',
+                  'Ilam Tea Gardens',
+                  'Janakpur',
+                  'Birendranagar, Surkhet',
+                  'Dhangadhi',
+                ]
+                  .map((label) => NEPAL_HUB_PRESETS.find((h) => h.label === label))
+                  .filter((h): h is NepalHubPreset => Boolean(h))
+                  .map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => applyPreset(preset)}
+                      className="px-2.5 py-1 rounded-full bg-white border border-stone-200 text-[11px] text-stone-600 hover:bg-stone-100 cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -318,15 +358,64 @@ export default function NewBusinessPage() {
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  Province (All 7 Provinces)
+                </label>
+                <select
+                  value={province}
+                  onChange={(e) => {
+                    setProvince(e.target.value);
+                    if (
+                      district &&
+                      e.target.value &&
+                      NEPAL_DISTRICTS.find((d) => d.name === district)?.province !== e.target.value
+                    ) {
+                      setDistrict('');
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
+                >
+                  <option value="">Auto-detect from coordinates</option>
+                  {NEPAL_PROVINCES.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name} Province
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">
+                  District (All 77 Districts)
+                </label>
+                <select
+                  value={district}
+                  onChange={(e) => handleDistrictChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
+                >
+                  <option value="">Auto-detect from coordinates</option>
+                  {(province
+                    ? NEPAL_DISTRICTS.filter((d) => d.province === province)
+                    : NEPAL_DISTRICTS
+                  ).map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} ({d.headquarters})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1">City *</label>
+                <label className="block text-xs font-semibold text-stone-700 mb-1">City / Town *</label>
                 <input
                   required
                   maxLength={80}
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  placeholder="e.g. Butwal, Pokhara"
+                  placeholder="e.g. Butwal, Ilam, Jumla"
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
                 />
               </div>

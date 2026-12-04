@@ -11,6 +11,9 @@ export interface PlacePin {
   name: string;
   slug: string;
   category: string;
+  city?: string;
+  district?: string;
+  province?: string;
   neighborhood?: string;
   lat: number;
   lng: number;
@@ -19,6 +22,7 @@ export interface PlacePin {
 
 interface MapViewProps {
   center: [number, number]; // [lng, lat]
+  zoom?: number;
   places: PlacePin[];
   visible?: boolean;
   onSelectPlace?: (place: PlacePin) => void;
@@ -26,6 +30,7 @@ interface MapViewProps {
 
 export default function MapView({
   center,
+  zoom = 12.8,
   places,
   visible = true,
   onSelectPlace,
@@ -42,7 +47,7 @@ export default function MapView({
       container: containerRef.current,
       style: 'https://tiles.openfreemap.org/styles/liberty',
       center,
-      zoom: 13.5,
+      zoom,
       attributionControl: { compact: true },
     });
 
@@ -64,12 +69,12 @@ export default function MapView({
     return () => window.clearTimeout(timer);
   }, [visible]);
 
-  // Re-center when user changes location
+  // Re-center and adjust zoom when user switches hub, district, province, or All Nepal
   useEffect(() => {
     if (!mapRef.current) return;
-    mapRef.current.flyTo({ center, zoom: 13.5, essential: true });
+    mapRef.current.flyTo({ center, zoom, essential: true });
     setSelected(null);
-  }, [center[0], center[1]]);
+  }, [center[0], center[1], zoom]);
 
   // Render place markers
   useEffect(() => {
@@ -101,6 +106,11 @@ export default function MapView({
   }, [places, onSelectPlace]);
 
   const distanceText = formatDistance(selected?.distance_meters);
+  const locationParts = [
+    selected?.neighborhood,
+    selected?.city,
+    selected?.district && selected.district !== selected.city ? selected.district : null,
+  ].filter(Boolean);
 
   return (
     <div className="relative w-full h-full min-h-[400px] rounded-2xl overflow-hidden border border-stone-200">
@@ -110,11 +120,12 @@ export default function MapView({
           <div className="min-w-0">
             <span className="text-[10px] uppercase tracking-wider font-semibold text-rose-600">
               {formatCategoryLabel(selected.category)}
+              {selected.province ? ` • ${selected.province} Province` : ''}
             </span>
             <h3 className="text-sm font-bold text-stone-900 truncate">{selected.name}</h3>
-            <p className="text-xs text-stone-500">
-              {selected.neighborhood || ''}
-              {selected.neighborhood && distanceText ? ' • ' : ''}
+            <p className="text-xs text-stone-500 truncate">
+              {locationParts.join(', ')}
+              {locationParts.length > 0 && distanceText ? ' • ' : ''}
               {distanceText}
             </p>
           </div>
