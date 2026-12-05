@@ -273,6 +273,7 @@ $$;
 -- 6C. Nearby / Regional Posts (Live Pulse) via direct PostGIS spatial join
 DROP FUNCTION IF EXISTS public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], INTEGER, INTEGER);
 DROP FUNCTION IF EXISTS public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, INTEGER, INTEGER);
+DROP FUNCTION IF EXISTS public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, TEXT, INTEGER, INTEGER);
 
 CREATE OR REPLACE FUNCTION public.get_nearby_posts(
   user_lat DOUBLE PRECISION,
@@ -282,6 +283,7 @@ CREATE OR REPLACE FUNCTION public.get_nearby_posts(
   filter_tags TEXT[] DEFAULT NULL,
   filter_province TEXT DEFAULT NULL,
   filter_district TEXT DEFAULT NULL,
+  search_query TEXT DEFAULT NULL,
   page_limit INTEGER DEFAULT 30,
   page_offset INTEGER DEFAULT 0
 )
@@ -343,12 +345,37 @@ AS $$
     AND (filter_tags IS NULL OR p.tags @> filter_tags)
     AND (filter_province IS NULL OR LOWER(p.province) = LOWER(filter_province))
     AND (filter_district IS NULL OR LOWER(p.district) = LOWER(filter_district))
+    AND (
+      search_query IS NULL
+      OR BTRIM(search_query) = ''
+      OR p.name ILIKE '%' || BTRIM(search_query) || '%'
+      OR p.city ILIKE '%' || BTRIM(search_query) || '%'
+      OR COALESCE(p.neighborhood, '') ILIKE '%' || BTRIM(search_query) || '%'
+      OR COALESCE(p.district, '') ILIKE '%' || BTRIM(search_query) || '%'
+      OR COALESCE(po.caption, '') ILIKE '%' || BTRIM(search_query) || '%'
+    )
   ORDER BY po.created_at DESC, po.id DESC
   LIMIT LEAST(GREATEST(COALESCE(page_limit, 30), 1), 100)
   OFFSET GREATEST(COALESCE(page_offset, 0), 0);
 $$;
 
--- 7. Row Level Security (RLS) & Triggers
+-- 7. Explicit Schema, Table & RPC Grants + Row Level Security (RLS)
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT SELECT ON
+  public.profiles,
+  public.places,
+  public.posts,
+  public.saved_lists,
+  public.saved_list_items
+TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION
+  public.get_nearby_places(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, TEXT, INTEGER, INTEGER),
+  public.get_place_by_slug(TEXT),
+  public.get_nearby_posts(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, TEXT, TEXT[], TEXT, TEXT, TEXT, INTEGER, INTEGER)
+TO anon, authenticated, service_role;
+
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.places ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.posts ENABLE ROW LEVEL SECURITY;
