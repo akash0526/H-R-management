@@ -7,11 +7,12 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "npm run build && node --test tests/*.test.cjs",
+    "test": "npm run build && node --test tests/*.test.cjs && python3 -m unittest discover -s tests -p 'test_*.py'",
     "seed:prepare": "python3 scripts/prepare_seed.py --output data/nepal-places-clean.json",
     "seed:prepare:pilot": "python3 scripts/prepare_seed.py --district Rupandehi --require-contact --output data/rupandehi-pilot.json",
     "seed:dry-run": "npm run build && node dist/seed.js data/nepal-places-clean.json",
-    "seed:apply": "npm run build && node dist/seed.js data/nepal-places-clean.json --apply"
+    "seed:apply": "npm run build && node dist/seed.js data/nepal-places-clean.json --apply",
+    "seed:osm-food": "python3 scripts/fetch_osm_food.py --from-file data/overpass-food.json --output data/osm-food-places.json"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
