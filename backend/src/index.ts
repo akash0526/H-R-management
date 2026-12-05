@@ -41,15 +41,23 @@ import {
   validateMediaUrls,
   validateTags,
   slugifyPlaceName,
+  normalizePlaceName,
+  escapeLikePattern,
 } from './validation';
 
 dotenv.config();
 
 export const app = express();
+
+const MAX_LISTINGS_PER_USER = 20;
+const DUPLICATE_RADIUS_METERS = 500;
 const PORT = Number(process.env.PORT) || 4000;
 const HOST = process.env.HOST || '0.0.0.0';
 
-if (process.env.TRUST_PROXY === '1') {
+// Behind Render/Vercel/any reverse proxy, req.ip must be the client IP, otherwise
+// every visitor shares the proxy's IP and the per-IP rate limits throttle everyone together.
+// Render sets RENDER=true automatically; TRUST_PROXY=1 enables it elsewhere, TRUST_PROXY=0 disables.
+if (process.env.TRUST_PROXY === '1' || (process.env.TRUST_PROXY === undefined && process.env.RENDER)) {
   app.set('trust proxy', 1);
 }
 
@@ -156,6 +164,16 @@ app.get('/health', (_req: Request, res: Response) => {
     localPlacesCount: localSeedActive ? getLocalSeedCatalog().length : undefined,
     timestamp: new Date().toISOString(),
   });
+});
+
+// 0. Root: the API host has no UI, so send browsers to the web app when it is known.
+app.get('/', (_req: Request, res: Response) => {
+  const frontend = allowedOrigins[0];
+  if (frontend) {
+    res.redirect(302, frontend);
+    return;
+  }
+  res.json({ service: 'YatraPulse API', health: '/health', docs: 'See /api/* routes' });
 });
 
 // 1B. Current User Identity & Admin Flag
@@ -308,7 +326,7 @@ app.get('/api/places/nearby', async (req: Request, res: Response) => {
       filter_tags: filters.tags,
       filter_province: filters.province,
       filter_district: filters.district,
-      search_query: filters.searchQuery,
+      search_query: filters.searchQuery ? escapeLikePattern(filters.searchQuery) : null,
       page_limit: limit + 1,
       page_offset: offset,
     });
@@ -373,7 +391,7 @@ app.get('/api/posts/nearby', async (req: Request, res: Response) => {
       filter_tags: filters.tags,
       filter_province: filters.province,
       filter_district: filters.district,
-      search_query: filters.searchQuery,
+      search_query: filters.searchQuery ? escapeLikePattern(filters.searchQuery) : null,
       page_limit: limit + 1,
       page_offset: offset,
     });
@@ -566,7 +584,55 @@ app.post('/api/places', requireAuth, async (req: AuthenticatedRequest, res: Resp
       return;
     }
 
-    const slug = slugifyPlaceName(nameRes.value);
+    // Duplicate guard: a business that already has a listing (seeded or user-created) must be
+    // claimed through the verified claim flow, not republished as a new self-managed listing.
+    const { count: ownedCount, error: countError } = await supabase
+      .from('places')
+      .select('id', { count: 'exact', head: true })
+      .eq('owner_id', owner_id);
+    if (countError) {
+      logDbError('POST /api/places count', countError);
+      res.status(500).json({ error: 'Could not verify your listings.' });
+      return;
+    }
+    if ((ownedCount ?? 0) >= MAX_LISTINGS_PER_USER) {
+      res.status(429).json({
+        error: `You can manage up to ${MAX_LISTINGS_PER_USER} listings. Contact support to add more.`,
+      });
+      return;
+    }
+
+    const { data: nearby, error: nearbyError } = await supabase.rpc('get_nearby_places', {
+      user_lat: coords.lat,
+      user_lng: coords.lng,
+      radius_meters: DUPLICATE_RADIUS_METERS,
+      filter_category: null,
+      filter_tags: null,
+      filter_province: null,
+      filter_district: null,
+      search_query: null,
+      page_limit: 100,
+      page_offset: 0,
+    });
+    if (nearbyError) {
+      logDbError('POST /api/places duplicate check', nearbyError);
+      res.status(500).json({ error: 'Could not verify that this listing is new.' });
+      return;
+    }
+    const wanted = normalizePlaceName(nameRes.value);
+    const duplicate = (Array.isArray(nearby) ? nearby : []).find(
+      (row: any) => normalizePlaceName(String(row.name || '')) === wanted
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error:
+          'A listing with this name already exists nearby. If it is your business, open its page and use "Claim this listing".',
+        existing_slug: duplicate.slug,
+      });
+      return;
+    }
+
+    const slug = slugifyPlaceName(nameRes.value, undefined, cityRes.value);
 
     const rawProvince = req.body.province ? String(req.body.province).trim() : '';
     const explicitProvince = rawProvince ? normalizeProvince(rawProvince) : null;

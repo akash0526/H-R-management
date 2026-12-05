@@ -85,6 +85,8 @@ export default function AdminDashboardPage() {
 
   const handleClaimAction = async (claimId: string, action: 'approve' | 'reject') => {
     if (!accessToken) return;
+    const verb = action === 'approve' ? 'approve this claim and make the user the owner' : 'reject this claim';
+    if (!window.confirm(`Are you sure you want to ${verb}?`)) return;
     setBusyId(claimId);
     setError(null);
     try {
@@ -107,6 +109,7 @@ export default function AdminDashboardPage() {
 
   const handleReportStatus = async (reportId: string, status: 'open' | 'resolved') => {
     if (!accessToken) return;
+    if (status === 'resolved' && !window.confirm('Mark this report as resolved?')) return;
     setBusyId(reportId);
     setError(null);
     try {

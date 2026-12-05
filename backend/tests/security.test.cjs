@@ -96,8 +96,10 @@ supabase.from = (table) => {
   const matchesFilters = (row) =>
     filters.every(({ col, val }) => row[col] === val);
 
+  let countMode = false;
   const builder = {
-    select() {
+    select(_cols, opts) {
+      if (opts && opts.count) countMode = true;
       return builder;
     },
     eq(col, val) {
@@ -170,7 +172,11 @@ supabase.from = (table) => {
           return Promise.resolve({ data: null, error: null }).then(resolve, reject);
         }
         const matched = rows.filter(matchesFilters);
-        return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
+        return Promise.resolve({
+          data: matched,
+          error: null,
+          count: countMode ? matched.length : null,
+        }).then(resolve, reject);
       } catch (e) {
         return Promise.reject(e).then(resolve, reject);
       }
@@ -403,3 +409,51 @@ test('All-Nepal /api/regions, province/district search, and auto-inferred distri
   assert.equal(lastInsert.body.province, 'Sudurpashchim');
 });
 
+
+test('listing creation rejects a duplicate name nearby, caps listings per user, and uses city-based slugs for non-Latin names', async () => {
+  const body = { name: 'Himalayan Java Lakeside', category: 'cafe', city: 'Pokhara', lat: 28.2096, lng: 83.9595 };
+
+  // A same-named listing already sits within the duplicate radius -> 409, nothing inserted
+  rpcHandler = async (fnName) =>
+    fnName === 'get_nearby_places'
+      ? { data: [{ name: 'himalayan  java lakeside!', slug: 'himalayan-java-lakeside' }], error: null }
+      : { data: [], error: null };
+  const dup = await request('POST', '/api/places', body);
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.existing_slug, 'himalayan-java-lakeside');
+  assert.equal(lastInsert, null, 'no listing may be inserted for a duplicate');
+
+  // The duplicate check must search around the submitted coordinates
+  const dupCall = rpcCalls[rpcCalls.length - 1];
+  assert.equal(dupCall.fnName, 'get_nearby_places');
+  assert.equal(dupCall.params.radius_meters, 500);
+
+  // Per-user cap: the user already owns 20 listings -> 429
+  const ownedBefore = dbTables.places.length;
+  dbTables.places = [
+    ...dbTables.places,
+    ...Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, owner_id: USER_A, name: `Filler ${i}` })),
+  ];
+  rpcHandler = async () => ({ data: [], error: null });
+  const capped = await request('POST', '/api/places', { ...body, name: 'Brand New Cafe' });
+  assert.equal(capped.status, 429);
+  dbTables.places = dbTables.places.slice(0, ownedBefore);
+
+  // Non-Latin name falls back to the city for the slug, and a new listing is created
+  const created = await request('POST', '/api/places', {
+    name: 'साेरुप निवास',
+    category: 'hotel',
+    city: 'Butwal',
+    lat: 27.7006,
+    lng: 83.4484,
+  });
+  assert.equal(created.status, 201);
+  assert.match(lastInsert.body.slug, /^butwal-[a-z0-9]+$/);
+});
+
+test('discovery search escapes LIKE wildcards so "%" and "_" match literally', async () => {
+  rpcHandler = async () => ({ data: [], error: null });
+  await request('GET', '/api/places/nearby?lat=27.7&lng=85.3&q=100%25_off', undefined, null);
+  const lastRpc = rpcCalls[rpcCalls.length - 1];
+  assert.equal(lastRpc.params.search_query, '100\\%\\_off');
+});

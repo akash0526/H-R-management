@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, MapPin, CheckCircle2, Search, ArrowRight } from 'lucide-react';
+import { ArrowLeft, MapPin, CheckCircle2, Search, ArrowRight, ImagePlus, X } from 'lucide-react';
+import { compressAndUploadImage } from '@/lib/uploadImage';
 import { buildApiUrl } from '@/lib/api';
 import { AMENITY_TAGS, PLACE_CATEGORIES } from '@/lib/constants';
 import {
@@ -12,6 +13,20 @@ import {
   NepalHubPreset,
 } from '@/lib/nepalRegions';
 import { useAuthUser } from '@/lib/useAuthUser';
+
+/** Nearest official district centre to a point; used to check that coordinates match the chosen district. */
+function nearestDistrictName(lat: number, lng: number): string {
+  let best = NEPAL_DISTRICTS[0];
+  let bestDist = Infinity;
+  for (const d of NEPAL_DISTRICTS) {
+    const dist = (d.lat - lat) ** 2 + (d.lng - lng) ** 2;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = d;
+    }
+  }
+  return best.name;
+}
 
 export default function NewBusinessPage() {
   const { user, accessToken } = useAuthUser();
@@ -32,6 +47,8 @@ export default function NewBusinessPage() {
   const [whatsapp, setWhatsapp] = useState('');
   const [phone, setPhone] = useState('');
   const [tags, setTags] = useState<string[]>([]);
+  const [coverUrl, setCoverUrl] = useState('');
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [createdSlug, setCreatedSlug] = useState<string | null>(null);
   const [status, setStatus] = useState<{
     type: 'idle' | 'loading' | 'success' | 'error';
@@ -107,6 +124,21 @@ export default function NewBusinessPage() {
     setLng(preset.lng.toFixed(6));
   };
 
+  const handleCoverChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingCover(true);
+    setStatus({ type: 'idle' });
+    try {
+      setCoverUrl(await compressAndUploadImage(file));
+    } catch (err: unknown) {
+      setStatus({ type: 'error', message: err instanceof Error ? err.message : 'Photo upload failed.' });
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
   const handleDistrictChange = (nextDistrict: string) => {
     setDistrict(nextDistrict);
     const distObj = NEPAL_DISTRICTS.find((d) => d.name === nextDistrict);
@@ -115,7 +147,15 @@ export default function NewBusinessPage() {
       if (!city.trim()) {
         setCity(distObj.headquarters.split('/')[0].trim());
       }
-      if (!lat.trim() && !lng.trim()) {
+      // Keep coordinates only if they already lie in the chosen district (e.g. from GPS);
+      // otherwise a preset or earlier lookup would save the business in the wrong place.
+      const currentLat = parseFloat(lat);
+      const currentLng = parseFloat(lng);
+      const coordsInDistrict =
+        Number.isFinite(currentLat) &&
+        Number.isFinite(currentLng) &&
+        nearestDistrictName(currentLat, currentLng) === distObj.name;
+      if (!coordsInDistrict) {
         setLat(distObj.lat.toFixed(6));
         setLng(distObj.lng.toFixed(6));
       }
@@ -165,6 +205,7 @@ export default function NewBusinessPage() {
           tags,
           whatsapp,
           phone,
+          cover_image_url: coverUrl || undefined,
         }),
       });
 
@@ -181,6 +222,7 @@ export default function NewBusinessPage() {
       });
       setName('');
       setDescription('');
+      setCoverUrl('');
     } catch {
       setStatus({ type: 'error', message: 'Network error — could not reach the server.' });
     }
@@ -457,6 +499,37 @@ export default function NewBusinessPage() {
                 placeholder="Tell visitors what makes your place special..."
                 className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1">Cover Photo (optional)</label>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-300 text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {uploadingCover ? 'Uploading...' : coverUrl ? 'Replace photo' : 'Upload photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingCover}
+                    onChange={handleCoverChange}
+                    className="hidden"
+                  />
+                </label>
+                {coverUrl && (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={coverUrl} alt="Cover preview" className="h-12 w-16 object-cover rounded-lg border border-stone-200" />
+                    <button
+                      type="button"
+                      onClick={() => setCoverUrl('')}
+                      title="Remove photo"
+                      className="p-1.5 rounded-lg border border-stone-200 text-stone-500 hover:text-stone-800 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             <div>

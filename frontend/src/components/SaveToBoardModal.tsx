@@ -82,13 +82,13 @@ export default function SaveToBoardModal({
         },
         body: JSON.stringify({ title: newBoardTitle.trim(), is_public: false }),
       });
-      const createData = await createRes.json();
+      const createData = await createRes.json().catch(() => ({}));
       if (!createRes.ok || !createData.list?.id) {
         setError(createData.error || 'Could not create Trip Board.');
         return;
       }
 
-      await fetch(buildApiUrl(`/api/lists/${createData.list.id}/items`), {
+      const addRes = await fetch(buildApiUrl(`/api/lists/${createData.list.id}/items`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -99,6 +99,13 @@ export default function SaveToBoardModal({
 
       setNewBoardTitle('');
       await onBoardsUpdated();
+      if (!addRes.ok) {
+        // The board exists but the place was not added; say so instead of reporting success.
+        const addData = await addRes.json().catch(() => ({}));
+        setError(
+          `Trip Board "${createData.list.title}" was created, but ${placeName} could not be added. ${addData.error || 'Try adding it again from the list above.'}`
+        );
+      }
     } catch {
       setError('Network error while creating board.');
     } finally {

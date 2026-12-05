@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import {
   ArrowLeft,
   MapPin,
@@ -50,6 +51,39 @@ interface PlaceDetail {
   lng?: number | null;
   is_claimed?: boolean;
   is_verified?: boolean;
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  try {
+    const res = await fetch(buildApiUrl(`/api/places/${encodeURIComponent(slug)}`), {
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { title: 'Place not found · YatraPulse' };
+    }
+    const data = await res.json();
+    const place = data.place as { name: string; city?: string; description?: string; cover_image_url?: string };
+    const title = `${place.name}${place.city ? ` · ${place.city}` : ''} · YatraPulse`;
+    const description =
+      place.description ||
+      `${place.name}${place.city ? ` in ${place.city}` : ''}, Nepal. Hotels, cafes and restaurants on YatraPulse.`;
+    return {
+      title,
+      description,
+      openGraph: {
+        title,
+        description,
+        images: place.cover_image_url ? [place.cover_image_url] : undefined,
+      },
+    };
+  } catch {
+    return { title: 'YatraPulse' };
+  }
 }
 
 export default async function PlaceDetailPage({
