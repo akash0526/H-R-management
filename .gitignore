@@ -35,3 +35,7 @@ coverage/
 Seed data/photos/download_report.csv
 backend/data/
 
+
+# Python bytecode
+__pycache__/
+*.pyc
