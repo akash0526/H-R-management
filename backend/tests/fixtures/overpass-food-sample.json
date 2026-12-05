@@ -1,0 +1,22 @@
+{
+  "elements": [
+    {"type": "node", "id": 1001, "lat": 27.7006, "lon": 83.4484,
+     "tags": {"amenity": "cafe", "name": "Butwal Brew House", "addr:city": "Butwal",
+              "addr:street": "Bhairahawa Road", "addr:housenumber": "12", "phone": "+977 9841560281",
+              "internet_access": "wlan", "diet:vegetarian": "yes"}},
+    {"type": "way", "id": 1002, "center": {"lat": 27.7172, "lon": 85.3240},
+     "tags": {"amenity": "restaurant", "name": "Thamel Momo Corner", "contact:phone": "01-4412345"}},
+    {"type": "node", "id": 1003, "lat": 28.2096, "lon": 83.9595,
+     "tags": {"amenity": "fast_food", "name": "Lakeside Sizzler", "addr:suburb": "Lakeside"}},
+    {"type": "node", "id": 1004, "lat": 27.7006, "lon": 83.4485,
+     "tags": {"amenity": "bar"}},
+    {"type": "node", "id": 1005, "lat": 40.0, "lon": 10.0,
+     "tags": {"amenity": "cafe", "name": "Nowhere Cafe"}},
+    {"type": "node", "id": 1006, "lat": 27.7, "lon": 83.45,
+     "tags": {"amenity": "bar", "name": "Gallery Bar"}},
+    {"type": "node", "id": 1007, "lat": 27.6, "lon": 85.3,
+     "tags": {"shop": "bakery", "name": "Not Food Amenity"}},
+    {"type": "node", "id": 1001, "lat": 27.7006, "lon": 83.4484,
+     "tags": {"amenity": "cafe", "name": "Butwal Brew House"}}
+  ]
+}
