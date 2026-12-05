@@ -23,6 +23,7 @@ export default function DeletePostButton({
   if (user.id !== authorId && user.id !== placeOwnerId) return null;
 
   const handleDelete = async () => {
+    if (!window.confirm('Delete this update? This cannot be undone.')) return;
     setDeleting(true);
     try {
       const res = await fetch(buildApiUrl(`/api/posts/${postId}`), {

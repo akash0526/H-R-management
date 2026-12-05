@@ -145,6 +145,7 @@ export default function SavedBoardsPage() {
 
   const handleDeleteBoard = async (listId: string) => {
     if (!accessToken) return;
+    if (!window.confirm('Delete this Trip Board? Its saved places will be removed from it. This cannot be undone.')) return;
     try {
       const res = await fetch(buildApiUrl(`/api/lists/${listId}`), {
         method: 'DELETE',

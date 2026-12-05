@@ -10,6 +10,7 @@ const {
   validateMediaUrls,
   validateTags,
   slugifyPlaceName,
+  normalizePlaceName,
 } = require('../dist/validation');
 
 test('validation helpers enforce strict bounds and reject unsafe inputs', () => {
@@ -55,5 +56,18 @@ test('validation helpers enforce strict bounds and reject unsafe inputs', () => 
   assert.equal(validateTags(['unknown_tag']).ok, false);
 
   const slug = slugifyPlaceName('Café Soma & Bakery!', 'abc123');
-  assert.equal(slug, 'caf-soma-bakery-abc123');
+  assert.equal(slug, 'cafe-soma-bakery-abc123');
+});
+
+test('slugs never end with a dangling hyphen and never come out empty', () => {
+  const long = 'x'.repeat(79) + ' y';
+  const slug = slugifyPlaceName(long, 'abc123');
+  assert.equal(isValidSlug(slug), true, slug);
+  assert.equal(slugifyPlaceName('Café Soma & Bakery!', 'abc123'), 'cafe-soma-bakery-abc123');
+  assert.equal(slugifyPlaceName('साेरुप निवास', 'abc123', 'Butwal'), 'butwal-abc123');
+  assert.equal(slugifyPlaceName('साेरुप निवास', 'abc123'), 'place-abc123');
+});
+
+test('duplicate names normalise case, spacing and punctuation', () => {
+  assert.equal(normalizePlaceName('Himalayan  Java, Lakeside!'), normalizePlaceName('himalayan java lakeside'));
 });

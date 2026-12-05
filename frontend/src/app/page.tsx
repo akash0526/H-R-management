@@ -103,7 +103,6 @@ export default function HomePage() {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
 
   const [places, setPlaces] = useState<Place[]>([]);
-  const [totalMatched, setTotalMatched] = useState<number | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [offset, setOffset] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -235,7 +234,6 @@ export default function HomePage() {
         }
         const data = await res.json();
         setPlaces(data.places || []);
-        setTotalMatched(typeof data.totalMatched === 'number' ? data.totalMatched : null);
         setHasMore(Boolean(data.hasMore));
         setDataMode(data.dataMode === 'local_seed' ? 'local_seed' : 'supabase');
         setOffset(24);
@@ -409,9 +407,13 @@ export default function HomePage() {
       return;
     }
 
-    // 3. Check if query matches a curated travel hub preset
-    const matchedHub = NEPAL_HUB_PRESETS.find((h) =>
-      h.label.toLowerCase().startsWith(trimmed.toLowerCase())
+    // 3. Check if query exactly names a curated travel hub preset ("Lakeside" or "Lakeside, Pokhara").
+    // Partial text is a normal keyword search, so "Lake" still finds places named "Lakeside ...".
+    const needle = trimmed.toLowerCase();
+    const matchedHub = NEPAL_HUB_PRESETS.find(
+      (h) =>
+        h.label.toLowerCase() === needle ||
+        h.label.split(',')[0].trim().toLowerCase() === needle
     );
     if (matchedHub) {
       setAppliedKeyword('');
@@ -782,9 +784,7 @@ export default function HomePage() {
                   : fetchError
                   ? 'Connection issue'
                   : feedTab === 'places'
-                  ? totalMatched !== null
-                    ? `Showing ${places.length} of ${totalMatched.toLocaleString()} places in ${locationLabel}`
-                    : `${places.length} places in ${locationLabel}`
+                  ? `${places.length} places in ${locationLabel}`
                   : `${pulsePosts.length} recent updates in ${locationLabel}`}
               </h1>
               {appliedKeyword && (

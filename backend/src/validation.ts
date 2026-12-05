@@ -221,12 +221,33 @@ export function validateTags(
   return { ok: true, value: deduped };
 }
 
-export function slugifyPlaceName(name: string, uniqueSuffix?: string): string {
-  const base = name
+function slugCore(text: string): string {
+  return text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
-    .slice(0, 80) || 'place';
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Builds a URL-safe slug. Names with no ASCII letters (e.g. Devanagari) fall back
+ * to `fallbackText` (typically the city) instead of a meaningless "place" slug.
+ */
+export function slugifyPlaceName(name: string, uniqueSuffix?: string, fallbackText?: string): string {
+  const base = slugCore(name) || slugCore(fallbackText || '') || 'place';
   const suffix = uniqueSuffix ?? crypto.randomUUID().slice(0, 6);
   return `${base}-${suffix}`;
+}
+
+/** Normalises a business name for duplicate detection (case, spacing and punctuation insensitive). */
+export function normalizePlaceName(name: string): string {
+  return name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** Escapes LIKE/ILIKE wildcards so user text is matched literally (Postgres default escape is backslash). */
+export function escapeLikePattern(text: string): string {
+  return text.replace(/[\\%_]/g, '\\$&');
 }

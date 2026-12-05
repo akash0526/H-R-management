@@ -27,7 +27,7 @@ export default function LoginPage() {
     try {
       if (mode === 'reset') {
         const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/login`,
+          redirectTo: `${window.location.origin}/reset-password`,
         });
         if (error) throw error;
         setFeedback({
@@ -35,8 +35,13 @@ export default function LoginPage() {
           text: 'If an account exists for that email, a password reset link has been sent.',
         });
       } else if (mode === 'signup') {
-        const { error } = await supabase.auth.signUp({ email, password });
+        const { data, error } = await supabase.auth.signUp({ email, password });
         if (error) throw error;
+        if (data.session) {
+          // Email confirmation is disabled: the user is already signed in.
+          router.push('/');
+          return;
+        }
         setFeedback({
           type: 'success',
           text: 'Account created! Check your email inbox if confirmation is enabled.',
@@ -154,7 +159,7 @@ export default function LoginPage() {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Password (min 6 characters)"
